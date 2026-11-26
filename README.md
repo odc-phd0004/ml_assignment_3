@@ -2,7 +2,7 @@ To run the experiments:
 
 ### Step-1: Setup
 ```
-conda env create -f environment.yml
+conda env create -f env.yaml
 conda activate tejanikhil_a3
 ```
 
