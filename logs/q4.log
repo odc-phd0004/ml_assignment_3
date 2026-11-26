@@ -1,0 +1,51 @@
+roll P26CS0004 seed 260004 device cuda
+representation: ae 512 dim 512 svm train subset 10000
+linear C 0.01 train 0.5994 val 0.4166 sv frac 0.886 26s 
+linear C 0.1 train 0.6702 val 0.3990 sv frac 0.846 36s (iter cap)
+linear C 1.0 train 0.7314 val 0.3856 sv frac 0.840 48s (iter cap)
+linear C 10.0 train 0.6002 val 0.3368 sv frac 0.989 71s (iter cap)
+linear C 100.0 train 0.5273 val 0.2974 sv frac 0.991 71s (iter cap)
+rbf C 0.01 train 0.3074 val 0.2864 sv frac 1.000 56s 
+rbf C 0.1 train 0.4442 val 0.3768 sv frac 0.992 53s 
+rbf C 1.0 train 0.8383 val 0.4874 sv frac 0.959 49s 
+rbf C 10.0 train 0.9987 val 0.4990 sv frac 0.971 55s 
+rbf C 100.0 train 1.0000 val 0.4958 sv frac 0.970 52s 
+poly3 C 0.01 train 0.4652 val 0.3970 sv frac 0.991 35s 
+poly3 C 0.1 train 0.7438 val 0.4776 sv frac 0.949 31s 
+poly3 C 1.0 train 0.9726 val 0.4918 sv frac 0.931 32s 
+poly3 C 10.0 train 0.9998 val 0.4738 sv frac 0.924 30s 
+poly3 C 100.0 train 1.0000 val 0.4714 sv frac 0.925 31s 
+selected kernel rbf C 10.0 val 0.4990 test 0.5029
+cat vs dog confusions 441 binary acc 0.623 sv frac 0.943 inside margin 0.930 separation 0.012 (rank 2/45)
+automobile vs truck confusions 370 binary acc 0.747 sv frac 0.901 inside margin 0.896 separation 0.026 (rank 10/45)
+bird vs deer confusions 283 binary acc 0.704 sv frac 0.900 inside margin 0.877 separation 0.010 (rank 1/45)
+kmeans k 5 val silhouette -0.0014
+kmeans k 8 val silhouette -0.0213
+kmeans k 10 val silhouette -0.0204
+kmeans k 12 val silhouette -0.0246
+kmeans k 15 val silhouette -0.0224
+kmeans k 20 val silhouette -0.0398
+gmm k 5 val silhouette -0.0863
+gmm k 8 val silhouette -0.1103
+gmm k 10 val silhouette -0.1293
+gmm k 12 val silhouette -0.1290
+gmm k 15 val silhouette -0.1337
+gmm k 20 val silhouette -0.1373
+selected kmeans k 5
+test ari 0.0585 nmi 0.0936 majority mapped acc 0.2124 (svm test acc 0.5029)
+spearman between svm pair confusion and cluster overlap over 45 pairs 0.7626169472343158
+airplane svm recall 0.579 cluster recall 0.263 concentration 0.410
+automobile svm recall 0.627 cluster recall 0.000 concentration 0.292
+bird svm recall 0.378 cluster recall 0.000 concentration 0.455
+cat svm recall 0.376 cluster recall 0.305 concentration 0.310
+deer svm recall 0.400 cluster recall 0.000 concentration 0.519
+dog svm recall 0.388 cluster recall 0.000 concentration 0.353
+frog svm recall 0.544 cluster recall 0.555 concentration 0.555
+horse svm recall 0.548 cluster recall 0.000 concentration 0.303
+ship svm recall 0.615 cluster recall 0.484 concentration 0.484
+truck svm recall 0.574 cluster recall 0.517 concentration 0.517
+cat dog svm conf 0.221 cluster overlap 0.847 z -2.49
+automobile truck svm conf 0.185 cluster overlap 0.757 z -2.23
+automobile horse svm conf 0.034 cluster overlap 0.799 z +1.42
+automobile dog svm conf 0.021 cluster overlap 0.726 z +1.29
+frog ship svm conf 0.007 cluster overlap 0.281 z -1.09

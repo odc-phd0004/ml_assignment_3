@@ -1,0 +1,48 @@
+{
+  "corruption": "gaussian sigma=0.1 on [0,1], clipped",
+  "dae_protocol": {
+    "bottleneck": 512,
+    "epochs": 40,
+    "lr": 0.001,
+    "batch": 128,
+    "best_epoch": 40,
+    "val_mse_noisy_in": 0.002830753568559885,
+    "noise": "fresh N(0,sigma^2) each batch, target = clean image, no labels"
+  },
+  "classifier": {
+    "name": "cnn (q1)",
+    "params": 616458
+  },
+  "rows": [
+    {
+      "input": "clean test",
+      "cnn_test_acc": 0.763,
+      "mse_to_clean": 0.0,
+      "psnr_db": Infinity
+    },
+    {
+      "input": "noisy test",
+      "cnn_test_acc": 0.4921,
+      "mse_to_clean": 0.009307385422289371,
+      "psnr_db": 20.311723014188647
+    },
+    {
+      "input": "clean-AE recon of noisy",
+      "cnn_test_acc": 0.6365,
+      "mse_to_clean": 0.003322468139231205,
+      "psnr_db": 24.785391750270428
+    },
+    {
+      "input": "denoising-AE recon of noisy",
+      "cnn_test_acc": 0.612,
+      "mse_to_clean": 0.0028327442705631256,
+      "psnr_db": 25.47792630172915
+    },
+    {
+      "input": "clean-AE recon of clean",
+      "cnn_test_acc": 0.6732,
+      "mse_to_clean": 0.0018746205605566502,
+      "psnr_db": 27.27086624007006
+    }
+  ]
+}

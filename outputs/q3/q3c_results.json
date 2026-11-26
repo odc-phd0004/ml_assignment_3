@@ -1,0 +1,37 @@
+{
+  "rows": [
+    {
+      "model": "ae32",
+      "dim": 32,
+      "test_recon_mse": 0.011432494036853313,
+      "probe_C": 0.01,
+      "probe_val_acc": 0.3664,
+      "probe_test_acc": 0.3721
+    },
+    {
+      "model": "ae128",
+      "dim": 128,
+      "test_recon_mse": 0.004639712627977133,
+      "probe_C": 0.01,
+      "probe_val_acc": 0.4016,
+      "probe_test_acc": 0.4043
+    },
+    {
+      "model": "ae512",
+      "dim": 512,
+      "test_recon_mse": 0.0018746205605566502,
+      "probe_C": 1.0,
+      "probe_val_acc": 0.4696,
+      "probe_test_acc": 0.4891
+    },
+    {
+      "model": "dae512",
+      "dim": 512,
+      "test_recon_mse": 0.0023387568071484566,
+      "probe_C": 1.0,
+      "probe_val_acc": 0.4894,
+      "probe_test_acc": 0.5092
+    }
+  ],
+  "spearman_quality_vs_probe": 0.7999999999999999
+}

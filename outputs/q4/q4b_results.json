@@ -1,0 +1,171 @@
+{
+  "test_confusion": [
+    [
+      579,
+      47,
+      66,
+      28,
+      20,
+      19,
+      24,
+      38,
+      116,
+      63
+    ],
+    [
+      38,
+      627,
+      11,
+      29,
+      5,
+      20,
+      18,
+      33,
+      40,
+      179
+    ],
+    [
+      79,
+      30,
+      378,
+      105,
+      129,
+      76,
+      80,
+      76,
+      12,
+      35
+    ],
+    [
+      46,
+      43,
+      82,
+      376,
+      51,
+      198,
+      96,
+      39,
+      16,
+      53
+    ],
+    [
+      49,
+      21,
+      154,
+      90,
+      400,
+      73,
+      89,
+      84,
+      20,
+      20
+    ],
+    [
+      21,
+      21,
+      92,
+      243,
+      73,
+      388,
+      46,
+      59,
+      21,
+      36
+    ],
+    [
+      16,
+      30,
+      98,
+      104,
+      81,
+      64,
+      544,
+      24,
+      10,
+      29
+    ],
+    [
+      34,
+      35,
+      43,
+      96,
+      73,
+      78,
+      22,
+      548,
+      9,
+      62
+    ],
+    [
+      129,
+      83,
+      19,
+      36,
+      12,
+      24,
+      5,
+      16,
+      615,
+      61
+    ],
+    [
+      50,
+      191,
+      7,
+      35,
+      15,
+      17,
+      21,
+      40,
+      50,
+      574
+    ]
+  ],
+  "pairs": [
+    {
+      "pair": [
+        "cat",
+        "dog"
+      ],
+      "multiclass_test_confusions": 441,
+      "binary_test_acc": 0.6225,
+      "binary_sv_frac": 0.9425,
+      "mean_abs_f_test_errors": 0.3717215813562591,
+      "mean_abs_f_test_correct": 0.477093444161908,
+      "frac_test_inside_margin": 0.9305,
+      "separation": 0.011968287639319897,
+      "separation_rank_of_45": 2,
+      "separation_median_all_pairs": 0.05585823953151703
+    },
+    {
+      "pair": [
+        "automobile",
+        "truck"
+      ],
+      "multiclass_test_confusions": 370,
+      "binary_test_acc": 0.7465,
+      "binary_sv_frac": 0.901,
+      "mean_abs_f_test_errors": 0.3032427392223747,
+      "mean_abs_f_test_correct": 0.5586471632253802,
+      "frac_test_inside_margin": 0.896,
+      "separation": 0.026401421055197716,
+      "separation_rank_of_45": 10,
+      "separation_median_all_pairs": 0.05585823953151703
+    },
+    {
+      "pair": [
+        "bird",
+        "deer"
+      ],
+      "multiclass_test_confusions": 283,
+      "binary_test_acc": 0.704,
+      "binary_sv_frac": 0.9005,
+      "mean_abs_f_test_errors": 0.3795819808532417,
+      "mean_abs_f_test_correct": 0.5739266344069508,
+      "frac_test_inside_margin": 0.877,
+      "separation": 0.010038115084171295,
+      "separation_rank_of_45": 1,
+      "separation_median_all_pairs": 0.05585823953151703
+    }
+  ]
+}

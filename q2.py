@@ -1,166 +1,133 @@
-import argparse
 import numpy as np
 import torch
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix
+from common import *
 
-import common as C
-from q1 import Q1A_MODELS, EPOCHS_A, LRS
+print("roll", roll_no, "seed", seed, "device", device)
 
 patch = 8
+grid = 32 // patch
 
-expected_b = ("MLP: no change beyond seed noise, a permutation of the input is just a relabelling "
-              "of first-layer weights. CNN: large drop towards (or below) the MLP, because "
-              "neighbouring pixels are no longer neighbours.")
+pix_perm = torch.randperm(1024, generator=torch.Generator().manual_seed(seed + 1)).to(device)
+np.save(out_path("q2", "pixel_permutation.npy"), pix_perm.cpu().numpy())
 
-expected_c = ("If A holds: CNN keeps most of its clean accuracy and stays clearly above the MLP. "
-              "If B holds: CNN falls close to the MLP. MLP itself drops, since pixel positions "
-              "no longer carry a fixed meaning.")
 
-def pixel_permute(x, perm):
+def shuffle_patches(x, s):
     n = x.shape[0]
-    return x.reshape(n, 3, 1024)[:, :, perm].reshape(n, 3, 32, 32)
+    order = torch.argsort(torch.rand(n, grid * grid, generator=torch.Generator().manual_seed(s)), dim=1).to(device)
+    p = x.reshape(n, 3, grid, patch, grid, patch).permute(0, 2, 4, 1, 3, 5).reshape(n, grid * grid, 3, patch, patch)
+    p = p[torch.arange(n, device=device)[:, None], order]
+    return p.reshape(n, grid, grid, 3, patch, patch).permute(0, 3, 1, 4, 2, 5).reshape(n, 3, 32, 32).contiguous()
 
-def patch_shuffle(x, seed, p=patch):
-    n, g = x.shape[0], 32 // p
-    gen = torch.Generator().manual_seed(seed)
-    perms = torch.argsort(torch.rand(n, g * g, generator=gen), dim=1).to(x.device)
-    patches = x.reshape(n, 3, g, p, g, p).permute(0, 2, 4, 1, 3, 5).reshape(n, g * g, 3, p, p)
-    patches = patches[torch.arange(n, device=x.device)[:, None], perms]
-    return patches.reshape(n, g, g, 3, p, p).permute(0, 3, 1, 4, 2, 5).reshape(n, 3, 32, 32).contiguous()
 
-def make_condition(d, cond):
+conds = ["clean", "pixperm", "patch8"]
+archs = ["mlp", "cnn"]
+rows = []
+stats = {}
+conf_store = {}
+
+for cond in conds:
     if cond == "clean":
-        return d
-    if cond == "pixperm":
-        gen = torch.Generator().manual_seed(C.SEED + 1)
-        perm = torch.randperm(1024, generator=gen).to(C.DEVICE)
-        np.save(C.out("q2", "pixel_permutation.npy"), perm.cpu().numpy())
-        f = lambda x, s: pixel_permute(x, perm)
-    elif cond == "patch8":
-        f = lambda x, s: patch_shuffle(x, s)
+        xs_train, xs_val, xs_test = x_train, x_val, x_test
+    elif cond == "pixperm":
+        xs_train = x_train.reshape(len(x_train), 3, 1024)[:, :, pix_perm].reshape(len(x_train), 3, 32, 32)
+        xs_val = x_val.reshape(len(x_val), 3, 1024)[:, :, pix_perm].reshape(len(x_val), 3, 32, 32)
+        xs_test = x_test.reshape(len(x_test), 3, 1024)[:, :, pix_perm].reshape(len(x_test), 3, 32, 32)
     else:
-        raise ValueError(cond)
+        xs_train = shuffle_patches(x_train, seed + 11)
+        xs_val = shuffle_patches(x_val, seed + 12)
+        xs_test = shuffle_patches(x_test, seed + 13)
 
-    return {"xtr": f(d["xtr"], C.SEED + 11), "ytr": d["ytr"],
-            "xva": f(d["xva"], C.SEED + 12), "yva": d["yva"],
-            "xte": f(d["xte"], C.SEED + 13), "yte": d["yte"]}
+    for arch in archs:
+        name = arch
+        if cond != "clean":
+            name = arch + "_" + cond
+        if cond == "clean":
+            model, info = load_ckpt(arch, make_model(arch))
+        else:
+            info = None
+            for lr in learning_rates:
+                set_seed(seed)
+                m, hist = train_model(make_model(arch), xs_train, y_train, xs_val, y_val, lr, weight_decay[arch], num_epochs, name + " lr=" + str(lr))
+                if info is None or hist["best_val_acc"] > info["val_acc"]:
+                    model = m
+                    info = {"params": count_params(m), "lr": lr, "best_epoch": hist["best_epoch"], "val_acc": hist["best_val_acc"]}
 
-def model_name(arch, cond):
-    return arch if cond == "clean" else f"{arch}_{cond}"
+        probs = get_probs(model, xs_test).cpu().numpy()
+        y_np = y_test.cpu().numpy()
+        pred = probs.argmax(1)
+        conf = probs.max(1)
+        correct = pred == y_np
+        cm = confusion_matrix(y_np, pred, labels=list(range(10)))
 
-def ece_score(conf, correct, n_bins=15):
-    bins = np.linspace(0, 1, n_bins + 1)
-    ece = 0.0
-    for lo, hi in zip(bins[:-1], bins[1:]):
-        m = (conf > lo) & (conf <= hi)
-        if m.any():
-            ece += m.mean() * abs(correct[m].mean() - conf[m].mean())
-    return float(ece)
+        bins = np.linspace(0, 1, 16)
+        ece = 0.0
+        for j in range(15):
+            m = (conf > bins[j]) & (conf <= bins[j + 1])
+            if m.any():
+                ece += m.mean() * abs(correct[m].mean() - conf[m].mean())
 
-def analyse(probs, y):
-    probs = probs.cpu().numpy()
-    y = y.cpu().numpy()
-    pred = probs.argmax(1)
-    conf = probs.max(1)
-    correct = pred == y
-    cm = confusion_matrix(y, pred, labels=list(range(10)))
-    return {"test_acc": float(correct.mean()), "mean_conf": float(conf.mean()),
-            "mean_conf_correct": float(conf[correct].mean()) if correct.any() else None,
-            "mean_conf_wrong": float(conf[~correct].mean()) if (~correct).any() else None,
-            "ece": ece_score(conf, correct),
-            "per_class_acc": {C.CLASSES[i]: float(cm[i, i] / max(cm[i].sum(), 1)) for i in range(10)},
-            "confusion": cm.tolist(), "_conf": conf, "_correct": correct}
+        per_class = {}
+        for c in range(10):
+            per_class[class_names[c]] = float(cm[c, c] / max(cm[c].sum(), 1))
+        stats[name] = {"test_acc": float(correct.mean()), "mean_conf": float(conf.mean()),
+                       "mean_conf_correct": float(conf[correct].mean()) if correct.any() else None,
+                       "mean_conf_wrong": float(conf[~correct].mean()) if (~correct).any() else None,
+                       "ece": float(ece), "per_class_acc": per_class, "confusion": cm.tolist()}
+        conf_store[name] = (conf, correct)
+        rows.append({"model": arch, "condition": cond, "params": info["params"], "lr": info["lr"], "best_epoch": info["best_epoch"],
+                     "val_acc": info["val_acc"], "test_acc": stats[name]["test_acc"], "mean_conf": stats[name]["mean_conf"],
+                     "conf_correct": stats[name]["mean_conf_correct"], "conf_wrong": stats[name]["mean_conf_wrong"], "ece": stats[name]["ece"]})
+        print(name, "params", info["params"], "val %.4f test %.4f conf %.3f ece %.3f" % (info["val_acc"], stats[name]["test_acc"], stats[name]["mean_conf"], stats[name]["ece"]))
 
-def run_all():
-    d = C.load_data()
-    conds = ["clean", "pixperm", "patch8"]
-    rows, stats = [], {}
+acc = {}
+for r in rows:
+    acc[(r["model"], r["condition"])] = r["test_acc"]
+derived = {"cnn_minus_mlp": {}, "drop_vs_clean": {}}
+for c in conds:
+    derived["cnn_minus_mlp"][c] = acc[("cnn", c)] - acc[("mlp", c)]
+for m in archs:
+    for c in conds[1:]:
+        derived["drop_vs_clean"][m + "_" + c] = acc[(m, "clean")] - acc[(m, c)]
+print("cnn minus mlp", derived["cnn_minus_mlp"])
+print("drop vs clean", derived["drop_vs_clean"])
 
-    for cond in conds:
-        C.banner(f"Q2 condition = {cond}")
-        dc = make_condition(d, cond)
-        for arch in ["mlp", "cnn"]:
-            make, wd = Q1A_MODELS[arch]
-            name = model_name(arch, cond)
-            model, info = C.fit_with_lr_grid(name, make, dc["xtr"], dc["ytr"], dc["xva"], dc["yva"],
-                                             C.ep(EPOCHS_A), lrs=LRS, wd=wd)
-            st = analyse(C.predict(model, dc["xte"]), dc["yte"])
-            stats[name] = st
-            rows.append({"model": arch, "condition": cond, "params": info["params"], "lr": info["lr"],
-                         "best_epoch": info["best_epoch"], "val_acc": info["val_acc"],
-                         "test_acc": st["test_acc"], "mean_conf": st["mean_conf"],
-                         "conf_correct": st["mean_conf_correct"], "conf_wrong": st["mean_conf_wrong"],
-                         "ece": st["ece"]})
-            print(f"  {name:12s} params={info['params']:,} val={info['val_acc']:.4f} test={st['test_acc']:.4f}"
-                  f" conf={st['mean_conf']:.3f} ece={st['ece']:.3f}")
+save_json({"fairness": "params within 2%, same data/preproc/optimizer/epochs, lr chosen on val", "table": rows, "derived": derived, "analysis": stats}, "q2", "q2_results.json")
 
-    print("\nmodel condition params lr val test conf(c/w) ECE")
-    for r in rows:
-        print(f"  {r['model']:5s} {r['condition']:9s} {r['params']:8,} {r['lr']:.0e} {r['val_acc']:.4f} "
-              f"{r['test_acc']:.4f} {r['conf_correct']:.3f}/{r['conf_wrong']:.3f} {r['ece']:.3f}")
+fig, axes = plt.subplots(2, 3, figsize=(15, 9.5))
+for i in range(2):
+    for j in range(3):
+        name = archs[i] if conds[j] == "clean" else archs[i] + "_" + conds[j]
+        cm = np.array(stats[name]["confusion"], dtype=float)
+        cm = cm / cm.sum(1, keepdims=True)
+        ax = axes[i, j]
+        ax.imshow(cm, cmap="Blues", vmin=0, vmax=1)
+        for a in range(10):
+            for b in range(10):
+                ax.text(b, a, "%.0f" % (cm[a, b] * 100), ha="center", va="center", fontsize=6, color="white" if cm[a, b] > 0.5 else "black")
+        ax.set_xticks(range(10))
+        ax.set_yticks(range(10))
+        ax.set_xticklabels(class_names, rotation=60, fontsize=7)
+        ax.set_yticklabels(class_names, fontsize=7)
+        ax.set_title(archs[i].upper() + " / " + conds[j] + "  (test acc %.3f)" % stats[name]["test_acc"], fontsize=9)
+fig.tight_layout()
+fig.savefig(out_path("q2", "q2_confusion.png"), dpi=150)
+plt.close(fig)
 
-    acc = {(r["model"], r["condition"]): r["test_acc"] for r in rows}
-    derived = {"cnn_minus_mlp": {c: acc[("cnn", c)] - acc[("mlp", c)] for c in conds},
-               "drop_vs_clean": {f"{m}_{c}": acc[(m, "clean")] - acc[(m, c)]
-                                 for m in ["mlp", "cnn"] for c in conds[1:]}}
-    print("\nCNN - MLP test acc:", {k: round(v, 4) for k, v in derived["cnn_minus_mlp"].items()})
-    print("drop vs clean:", {k: round(v, 4) for k, v in derived["drop_vs_clean"].items()})
-
-    clean_stats = {k: {kk: vv for kk, vv in v.items() if not kk.startswith("_")} for k, v in stats.items()}
-    C.save_json({"fairness": "params within 2%, same data/preproc/optimiser/epochs, lr grid on val",
-                 "expected_b": expected_b, "expected_c": expected_c,
-                 "table": rows, "derived": derived, "analysis": clean_stats}, "q2", "q2_results.json")
-    plot_confusions(stats, conds)
-    plot_confidence(stats, conds)
-
-def plot_confusions(stats, conds):
-    fig, axes = plt.subplots(2, 3, figsize=(15, 9.5))
-    for i, arch in enumerate(["mlp", "cnn"]):
-        for j, cond in enumerate(conds):
-            st = stats[model_name(arch, cond)]
-            cm = np.array(st["confusion"], dtype=float)
-            cm = cm / cm.sum(1, keepdims=True)
-            ax = axes[i, j]
-            ax.imshow(cm, cmap="Blues", vmin=0, vmax=1)
-            for a in range(10):
-                for b in range(10):
-                    ax.text(b, a, f"{cm[a, b]*100:.0f}", ha="center", va="center", fontsize=6,
-                            color="white" if cm[a, b] > 0.5 else "black")
-            ax.set_xticks(range(10))
-            ax.set_yticks(range(10))
-            ax.set_xticklabels(C.CLASSES, rotation=60, fontsize=7)
-            ax.set_yticklabels(C.CLASSES, fontsize=7)
-            ax.set_title(f"{arch.upper()} / {cond} (test acc {st['test_acc']:.3f})", fontsize=9)
-    fig.tight_layout()
-    fig.savefig(C.out("q2", "q2_confusion.png"), dpi=150)
-    plt.close(fig)
-
-def plot_confidence(stats, conds):
-    fig, axes = plt.subplots(2, 3, figsize=(13, 6.5), sharex=True)
-    bins = np.linspace(0, 1, 21)
-    for i, arch in enumerate(["mlp", "cnn"]):
-        for j, cond in enumerate(conds):
-            st = stats[model_name(arch, cond)]
-            ax = axes[i, j]
-            ax.hist(st["_conf"][st["_correct"]], bins=bins, alpha=0.6, label="correct")
-            ax.hist(st["_conf"][~st["_correct"]], bins=bins, alpha=0.6, label="wrong")
-            ax.set_title(f"{arch.upper()} / {cond} ECE={st['ece']:.3f}", fontsize=9)
-            ax.set_xlabel("max softmax prob")
-    axes[0, 0].legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(C.out("q2", "q2_confidence.png"), dpi=150)
-    plt.close(fig)
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--quick", action="store_true", help="2 epochs on small slices, only to check the code runs")
-    args = ap.parse_args()
-    C.QUICK = args.quick
-
-    C.banner(f"Q2 roll={C.ROLL_NO} seed={C.SEED} device={C.DEVICE}")
-    print("expected (b):", expected_b)
-    print("expected (c):", expected_c)
-    run_all()
+fig, axes = plt.subplots(2, 3, figsize=(13, 6.5), sharex=True)
+bins = np.linspace(0, 1, 21)
+for i in range(2):
+    for j in range(3):
+        name = archs[i] if conds[j] == "clean" else archs[i] + "_" + conds[j]
+        conf, correct = conf_store[name]
+        axes[i, j].hist(conf[correct], bins=bins, alpha=0.6, label="correct")
+        axes[i, j].hist(conf[~correct], bins=bins, alpha=0.6, label="wrong")
+        axes[i, j].set_title(archs[i].upper() + " / " + conds[j] + "  ECE=%.3f" % stats[name]["ece"], fontsize=9)
+        axes[i, j].set_xlabel("max softmax prob")
+axes[0, 0].legend(fontsize=8)
+fig.tight_layout()
+fig.savefig(out_path("q2", "q2_confidence.png"), dpi=150)
+plt.close(fig)

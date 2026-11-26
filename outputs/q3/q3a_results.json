@@ -1,0 +1,24 @@
+{
+  "rows": [
+    {
+      "bottleneck": 32,
+      "params": 464227,
+      "val_mse": 0.011366506107151508,
+      "best_epoch": 31
+    },
+    {
+      "bottleneck": 128,
+      "params": 857539,
+      "val_mse": 0.004636235069483519,
+      "best_epoch": 40
+    },
+    {
+      "bottleneck": 512,
+      "params": 2430787,
+      "val_mse": 0.001868434133939445,
+      "best_epoch": 40
+    }
+  ],
+  "selected": 512,
+  "selected_test_mse": 0.0018746205605566502
+}

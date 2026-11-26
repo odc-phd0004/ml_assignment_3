@@ -1,5 +1,3 @@
-import os
-import argparse
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -9,221 +7,193 @@ import matplotlib.pyplot as plt
 from scipy.stats import spearmanr
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
+from common import *
 
-import common as C
-from models import ConvAE
-from q1 import Q1A_MODELS, EPOCHS_A, LRS
+print("roll", roll_no, "seed", seed, "device", device)
 
-bottlenecks = (32, 128, 512)
-epochs_ae = 40
-lr_ae = 1e-3
-bs_ae = 128
+bottlenecks = [32, 128, 512]
+ae_epochs = 40
+ae_lr = 1e-3
 noise_std = 0.1
-probe_cs = (0.01, 0.1, 1.0)
+probe_cs = [0.01, 0.1, 1.0]
+
 
 def add_noise(x, gen=None):
-    noise = torch.randn(x.shape, generator=gen, device="cpu").to(x.device) if gen is not None else torch.randn_like(x)
+    if gen is not None:
+        noise = torch.randn(x.shape, generator=gen).to(x.device)
+    else:
+        noise = torch.randn_like(x)
     return (x + noise_std * noise).clamp(0, 1)
 
-def fixed_noisy(x_uint8, seed):
-    gen = torch.Generator().manual_seed(seed)
-    return add_noise(C.to_float(x_uint8), gen)
 
-@torch.no_grad()
-def reconstruct(model, x, bs=500):
+def fixed_noisy(x, s):
+    return add_noise(to_float(x), torch.Generator().manual_seed(s))
+
+
+def reconstruct(model, x):
     model.eval()
     outs = []
-    for xb, _ in C.batches(x, None, bs):
-        xb = C.to_float(xb) if xb.dtype == torch.uint8 else xb
-        outs.append(model(xb))
+    with torch.no_grad():
+        for i in range(0, len(x), 500):
+            xb = x[i:i + 500]
+            if xb.dtype == torch.uint8:
+                xb = to_float(xb)
+            outs.append(model(xb))
     return torch.cat(outs)
 
-@torch.no_grad()
+
 def recon_mse(model, inp, target):
     rec = reconstruct(model, inp)
-    tgt = C.to_float(target) if target.dtype == torch.uint8 else target
-    return F.mse_loss(rec, tgt).item()
+    if target.dtype == torch.uint8:
+        target = to_float(target)
+    return F.mse_loss(rec, target).item()
 
-@torch.no_grad()
-def encode(model, x, bs=1000):
-    model.eval()
-    zs = []
-    for xb, _ in C.batches(x, None, bs):
-        zs.append(model.encode(C.to_float(xb)))
-    return torch.cat(zs).cpu().numpy()
 
-def train_ae(name, bottleneck, d, denoise=False):
-    ckpt = C.out("ckpt", f"{name}.pt")
-    model = ConvAE(bottleneck).to(C.DEVICE)
-    if os.path.exists(ckpt):
-        blob = torch.load(ckpt, map_location=C.DEVICE)
-        model.load_state_dict(blob["state"])
-        print(f"loaded cached AE '{name}'")
-        return model, blob["info"]
-
-    C.set_seed(C.SEED)
-    model = ConvAE(bottleneck).to(C.DEVICE)
-    opt = torch.optim.Adam(model.parameters(), lr=lr_ae)
-    val_in = fixed_noisy(d["xva"], C.SEED + 21) if denoise else d["xva"]
+def train_ae(name, bottleneck, denoise):
+    set_seed(seed)
+    model = AutoEncoder(bottleneck).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=ae_lr)
+    val_in = x_val
+    if denoise:
+        val_in = fixed_noisy(x_val, seed + 21)
     hist = {"train_mse": [], "val_mse": []}
-    best = (float("inf"), None, -1)
-    epochs = C.ep(epochs_ae)
-
-    for e in range(epochs):
+    best_mse = float("inf")
+    best_state = None
+    best_ep = -1
+    for e in range(ae_epochs):
         model.train()
-        tot = 0.0
-        for xb, _ in C.batches(d["xtr"], None, bs_ae, shuffle=True):
-            x = C.to_float(xb)
-            inp = add_noise(x) if denoise else x
+        total = 0.0
+        order = torch.randperm(len(x_train)).to(device)
+        for i in range(0, len(x_train), 128):
+            x = to_float(x_train[order[i:i + 128]])
+            inp = x
+            if denoise:
+                inp = add_noise(x)
             loss = F.mse_loss(model(inp), x)
             opt.zero_grad()
             loss.backward()
             opt.step()
-            tot += loss.item() * len(x)
-        vm = recon_mse(model, val_in, d["xva"])
-        hist["train_mse"].append(tot / len(d["xtr"]))
+            total += loss.item() * len(x)
+        vm = recon_mse(model, val_in, x_val)
+        hist["train_mse"].append(total / len(x_train))
         hist["val_mse"].append(vm)
-        if vm < best[0]:
-            best = (vm, {k: v.detach().clone() for k, v in model.state_dict().items()}, e + 1)
-        print(f"  [{name}] ep {e+1:3d}/{epochs} train mse {hist['train_mse'][-1]:.5f} val mse {vm:.5f}")
-
-    model.load_state_dict(best[1])
-    info = {"name": name, "bottleneck": bottleneck, "params": C.n_params(model), "denoise": denoise,
-            "best_epoch": best[2], "val_mse": best[0], "history": hist, "epochs": epochs, "lr": lr_ae}
-    torch.save({"state": model.state_dict(), "info": info}, ckpt)
+        if vm < best_mse:
+            best_mse = vm
+            best_ep = e + 1
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        print(name, "epoch", e + 1, "/", ae_epochs, "train mse %.5f val mse %.5f" % (hist["train_mse"][-1], vm))
+    model.load_state_dict(best_state)
+    info = {"name": name, "bottleneck": bottleneck, "params": count_params(model), "denoise": denoise, "best_epoch": best_ep,
+            "val_mse": best_mse, "history": hist, "epochs": ae_epochs, "lr": ae_lr}
+    save_ckpt(name, model, info)
     return model, info
 
-def run_q3a(d):
-    C.banner("Q3(a) bottleneck sweep")
-    aes, rows = {}, []
-    for b in bottlenecks:
-        model, info = train_ae(f"ae{b}", b, d)
-        aes[b] = model
-        rows.append({"bottleneck": b, "params": info["params"], "val_mse": info["val_mse"],
-                     "best_epoch": info["best_epoch"]})
-        print(f"  ae{b:<4d} params={info['params']:,} val mse={info['val_mse']:.5f}")
 
-    sel = min(rows, key=lambda r: r["val_mse"])["bottleneck"]
-    test_mse = recon_mse(aes[sel], d["xte"], d["xte"])
-    print(f"  selected bottleneck = {sel} test mse = {test_mse:.5f}")
-    C.save_json({"rows": rows, "selected": sel, "selected_test_mse": test_mse}, "q3", "q3a_results.json")
+aes = {}
+rows_a = []
+for b in bottlenecks:
+    model, info = train_ae("ae" + str(b), b, False)
+    aes[b] = (model, info)
+    rows_a.append({"bottleneck": b, "params": info["params"], "val_mse": info["val_mse"], "best_epoch": info["best_epoch"]})
+    print("ae", b, "params", info["params"], "val mse %.5f" % info["val_mse"])
 
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for b in bottlenecks:
-        h = torch.load(C.out("ckpt", f"ae{b}.pt"), map_location="cpu")["info"]["history"]
-        ax.plot(range(1, len(h["val_mse"]) + 1), h["val_mse"], label=f"bottleneck {b}")
-    ax.set_xlabel("epoch")
-    ax.set_ylabel("val MSE")
-    ax.set_yscale("log")
-    ax.grid(alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(C.out("q3", "q3a_val_mse.png"), dpi=150)
-    plt.close(fig)
-    return aes, sel
+sel = rows_a[0]["bottleneck"]
+lowest = rows_a[0]["val_mse"]
+for r in rows_a:
+    if r["val_mse"] < lowest:
+        lowest = r["val_mse"]
+        sel = r["bottleneck"]
+test_mse = recon_mse(aes[sel][0], x_test, x_test)
+print("selected bottleneck", sel, "test mse %.5f" % test_mse)
+save_json({"rows": rows_a, "selected": sel, "selected_test_mse": test_mse}, "q3", "q3a_results.json")
 
-def run_q3b(d, aes, sel):
-    C.banner(f"Q3(b) denoising, gaussian sigma={noise_std}, bottleneck={sel}")
-    clean_ae = aes[sel]
-    dae, dinfo = train_ae(f"dae{sel}", sel, d, denoise=True)
+fig, ax = plt.subplots(figsize=(6, 4))
+for b in bottlenecks:
+    h = aes[b][1]["history"]
+    ax.plot(range(1, len(h["val_mse"]) + 1), h["val_mse"], label="bottleneck " + str(b))
+ax.set_xlabel("epoch")
+ax.set_ylabel("val MSE")
+ax.set_yscale("log")
+ax.grid(alpha=0.3)
+ax.legend()
+fig.tight_layout()
+fig.savefig(out_path("q3", "q3a_val_mse.png"), dpi=150)
+plt.close(fig)
 
-    make, wd = Q1A_MODELS["cnn"]
-    cnn, cinfo = C.fit_with_lr_grid("cnn", make, d["xtr"], d["ytr"], d["xva"], d["yva"],
-                                    C.ep(EPOCHS_A), lrs=LRS, wd=wd)
-    for p in cnn.parameters():
-        p.requires_grad_(False)
+clean_ae = aes[sel][0]
+dae, dae_info = train_ae("dae" + str(sel), sel, True)
+cnn, cnn_info = load_ckpt("cnn", CNN())
+for p in cnn.parameters():
+    p.requires_grad_(False)
 
-    x_clean = C.to_float(d["xte"])
-    x_noisy = fixed_noisy(d["xte"], C.SEED + 22)
-    inputs = {"clean test": x_clean, "noisy test": x_noisy,
-              "clean-AE recon of noisy": reconstruct(clean_ae, x_noisy),
-              "denoising-AE recon of noisy": reconstruct(dae, x_noisy),
-              "clean-AE recon of clean": reconstruct(clean_ae, x_clean)}
+x_clean = to_float(x_test)
+x_noisy = fixed_noisy(x_test, seed + 22)
+inputs = {"clean test": x_clean, "noisy test": x_noisy, "clean-AE recon of noisy": reconstruct(clean_ae, x_noisy),
+          "denoising-AE recon of noisy": reconstruct(dae, x_noisy), "clean-AE recon of clean": reconstruct(clean_ae, x_clean)}
+rows_b = []
+for k in inputs:
+    acc = get_loss_acc(cnn, inputs[k], y_test)[1]
+    mse = F.mse_loss(inputs[k], x_clean).item()
+    psnr = 10 * np.log10(1.0 / mse) if mse > 0 else float("inf")
+    rows_b.append({"input": k, "cnn_test_acc": acc, "mse_to_clean": mse, "psnr_db": psnr})
+    print(k, "acc %.4f mse %.5f psnr %.2f dB" % (acc, mse, psnr))
 
-    rows = []
-    for k, x in inputs.items():
-        _, acc = C.evaluate(cnn, x, d["yte"])
-        mse = F.mse_loss(x, x_clean).item()
-        psnr = 10 * np.log10(1.0 / mse) if mse > 0 else float("inf")
-        rows.append({"input": k, "cnn_test_acc": acc, "mse_to_clean": mse, "psnr_db": psnr})
-        print(f"  {k:30s} acc={acc:.4f} mse={mse:.5f} psnr={psnr:.2f} dB")
+save_json({"corruption": "gaussian sigma=" + str(noise_std) + " on [0,1], clipped",
+           "dae_protocol": {"bottleneck": sel, "epochs": dae_info["epochs"], "lr": dae_info["lr"], "batch": 128, "best_epoch": dae_info["best_epoch"],
+                            "val_mse_noisy_in": dae_info["val_mse"], "noise": "fresh N(0,sigma^2) each batch, target = clean image, no labels"},
+           "classifier": {"name": "cnn (q1)", "params": cnn_info["params"]}, "rows": rows_b}, "q3", "q3b_results.json")
 
-    C.save_json({"corruption": f"gaussian sigma={noise_std} on [0,1], clipped",
-                 "dae_protocol": {"bottleneck": sel, "epochs": dinfo["epochs"], "lr": dinfo["lr"],
-                                  "batch": bs_ae, "best_epoch": dinfo["best_epoch"],
-                                  "val_mse_noisy_in": dinfo["val_mse"],
-                                  "noise": "fresh N(0,sigma^2) each batch, target = clean image, no labels"},
-                 "classifier": {"name": "cnn (Q1a)", "params": cinfo["params"]},
-                 "rows": rows}, "q3", "q3b_results.json")
+names = ["clean", "noisy", "clean AE", "denoising AE"]
+keys = ["clean test", "noisy test", "clean-AE recon of noisy", "denoising-AE recon of noisy"]
+fig, axes = plt.subplots(4, 8, figsize=(12, 6.5))
+for r in range(4):
+    for c in range(8):
+        axes[r, c].imshow(inputs[keys[r]][c].cpu().permute(1, 2, 0).numpy())
+        axes[r, c].axis("off")
+    axes[r, 0].set_title(names[r], fontsize=8, loc="left")
+fig.tight_layout()
+fig.savefig(out_path("q3", "q3b_examples.png"), dpi=150)
+plt.close(fig)
 
-    idx = torch.arange(8)
-    show = [inputs[k][idx].cpu() for k in ["clean test", "noisy test", "clean-AE recon of noisy",
-                                           "denoising-AE recon of noisy"]]
-    names = ["clean", "noisy", "clean AE", "denoising AE"]
-    fig, axes = plt.subplots(4, 8, figsize=(12, 6.5))
-    for r in range(4):
-        for c in range(8):
-            axes[r, c].imshow(show[r][c].permute(1, 2, 0).numpy())
-            axes[r, c].axis("off")
-        axes[r, 0].set_title(names[r], fontsize=8, loc="left")
-    fig.tight_layout()
-    fig.savefig(C.out("q3", "q3b_examples.png"), dpi=150)
-    plt.close(fig)
-    return dae
-
-def linear_probe(ztr, ytr, zva, yva, zte, yte):
-    sc = StandardScaler().fit(ztr)
-    ztr, zva, zte = sc.transform(ztr), sc.transform(zva), sc.transform(zte)
-    best, val_accs = None, {}
+y_tr_np = y_train.cpu().numpy()
+y_va_np = y_val.cpu().numpy()
+y_te_np = y_test.cpu().numpy()
+enc_models = {}
+for b in bottlenecks:
+    enc_models["ae" + str(b)] = aes[b][0]
+enc_models["dae" + str(sel)] = dae
+rows_c = []
+for name in enc_models:
+    z_tr = encode(enc_models[name], x_train)
+    z_va = encode(enc_models[name], x_val)
+    z_te = encode(enc_models[name], x_test)
+    scaler = StandardScaler().fit(z_tr)
+    z_tr, z_va, z_te = scaler.transform(z_tr), scaler.transform(z_va), scaler.transform(z_te)
+    best_c = None
+    best_va = -1
+    best_clf = None
     for c in probe_cs:
-        clf = LogisticRegression(C=c, max_iter=2000).fit(ztr, ytr)
-        va = clf.score(zva, yva)
-        val_accs[str(c)] = va
-        if best is None or va > best[1]:
-            best = (c, va, clf)
-    return {"C": best[0], "val_acc": best[1], "test_acc": best[2].score(zte, yte), "val_by_C": val_accs}
+        clf = LogisticRegression(C=c, max_iter=2000).fit(z_tr, y_tr_np)
+        va = clf.score(z_va, y_va_np)
+        if va > best_va:
+            best_c, best_va, best_clf = c, va, clf
+    rows_c.append({"model": name, "dim": z_tr.shape[1], "test_recon_mse": recon_mse(enc_models[name], x_test, x_test), "probe_C": best_c,
+                   "probe_val_acc": best_va, "probe_test_acc": best_clf.score(z_te, y_te_np)})
+    print(name, "dim", z_tr.shape[1], "test mse %.5f" % rows_c[-1]["test_recon_mse"], "probe C", best_c, "val %.4f test %.4f" % (best_va, rows_c[-1]["probe_test_acc"]))
 
-def run_q3c(d, aes, dae, sel):
-    C.banner("Q3(c) class information in frozen codes vs reconstruction quality")
-    ytr, yva, yte = (d[k].cpu().numpy() for k in ["ytr", "yva", "yte"])
-    models = {f"ae{b}": aes[b] for b in bottlenecks}
-    models[f"dae{sel}"] = dae
-    rows = []
-    for name, m in models.items():
-        z = {k: encode(m, d[k]) for k in ["xtr", "xva", "xte"]}
-        pr = linear_probe(z["xtr"], ytr, z["xva"], yva, z["xte"], yte)
-        rows.append({"model": name, "dim": z["xtr"].shape[1],
-                     "test_recon_mse": recon_mse(m, d["xte"], d["xte"]),
-                     "probe_C": pr["C"], "probe_val_acc": pr["val_acc"], "probe_test_acc": pr["test_acc"]})
-        print(f"  {name:7s} dim={rows[-1]['dim']:4d} test mse={rows[-1]['test_recon_mse']:.5f} "
-              f"probe C={pr['C']} val={pr['val_acc']:.4f} test={pr['test_acc']:.4f}")
+mse_list = [r["test_recon_mse"] for r in rows_c]
+acc_list = [r["probe_test_acc"] for r in rows_c]
+rho = spearmanr([-m for m in mse_list], acc_list).correlation
+print("spearman between recon quality and probe acc", rho)
+save_json({"rows": rows_c, "spearman_quality_vs_probe": rho}, "q3", "q3c_results.json")
 
-    mse = [r["test_recon_mse"] for r in rows]
-    acc = [r["probe_test_acc"] for r in rows]
-    rho = spearmanr([-m for m in mse], acc).correlation
-    print(f"  spearman(recon quality, probe acc) over {len(rows)} models = {rho:.3f}")
-    C.save_json({"rows": rows, "spearman_quality_vs_probe": rho}, "q3", "q3c_results.json")
-
-    fig, ax = plt.subplots(figsize=(5.5, 4))
-    ax.scatter(mse, acc)
-    for r in rows:
-        ax.annotate(r["model"], (r["test_recon_mse"], r["probe_test_acc"]), fontsize=8,
-                    xytext=(4, 4), textcoords="offset points")
-    ax.set_xlabel("test reconstruction MSE (lower = better)")
-    ax.set_ylabel("linear probe test accuracy")
-    ax.grid(alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(C.out("q3", "q3c_probe_vs_mse.png"), dpi=150)
-    plt.close(fig)
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--quick", action="store_true", help="2 epochs on small slices, only to check the code runs")
-    args = ap.parse_args()
-    C.QUICK = args.quick
-
-    C.banner(f"Q3 roll={C.ROLL_NO} seed={C.SEED} device={C.DEVICE}")
-    d = C.load_data()
-    aes, sel = run_q3a(d)
-    dae = run_q3b(d, aes, sel)
-    run_q3c(d, aes, dae, sel)
+fig, ax = plt.subplots(figsize=(5.5, 4))
+ax.scatter(mse_list, acc_list)
+for r in rows_c:
+    ax.annotate(r["model"], (r["test_recon_mse"], r["probe_test_acc"]), fontsize=8, xytext=(4, 4), textcoords="offset points")
+ax.set_xlabel("test reconstruction MSE (lower = better)")
+ax.set_ylabel("linear probe test accuracy")
+ax.grid(alpha=0.3)
+fig.tight_layout()
+fig.savefig(out_path("q3", "q3c_probe_vs_mse.png"), dpi=150)
+plt.close(fig)

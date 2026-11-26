@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import time
 import random
@@ -9,195 +10,216 @@ import torch.nn.functional as F
 import torchvision
 from sklearn.model_selection import train_test_split
 
+roll_no = "P26CS0004"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+out_dir = "./outputs"
+class_names = ["airplane", "automobile", "bird", "cat", "deer", "dog", "frog", "horse", "ship", "truck"]
+seed = int("".join([ch for ch in roll_no if ch.isdigit()])) % (2 ** 32)
+num_epochs = 40
+learning_rates = [1e-3, 3e-4]
+weight_decay = {"mlp": 0.0, "mlp_reg": 5e-4, "cnn": 0.0}
 
-ROLL_NO = "P26CS0004"
-DATA_DIR = "./data"
-OUT_DIR = "./outputs"
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-QUICK = False
+torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
 
-CLASSES = ["airplane", "automobile", "bird", "cat", "deer", "dog", "frog", "horse", "ship", "truck"]
-
-
-def roll_seed(roll=ROLL_NO):
-    digits = "".join(ch for ch in roll if ch.isdigit())
-    return int(digits) % (2 ** 32)
-
-
-SEED = roll_seed()
-
-
-def set_seed(s=SEED):
+def set_seed(s):
     random.seed(s)
     np.random.seed(s)
     torch.manual_seed(s)
     torch.cuda.manual_seed_all(s)
 
-
-torch.backends.cudnn.benchmark = False
-torch.backends.cudnn.deterministic = True
-
-
-def ep(n):
-    return 2 if QUICK else n
-
-
-def out(*parts):
-    base = OUT_DIR + ("_quick" if QUICK else "")
-    path = os.path.join(base, *parts)
+def out_path(*parts):
+    path = os.path.join(out_dir, *parts)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return path
 
-
 def save_json(obj, *parts):
-    with open(out(*parts), "w") as f:
+    with open(out_path(*parts), "w") as f:
         json.dump(obj, f, indent=2)
 
+train_set = torchvision.datasets.CIFAR10("./data", train=True, download=True)
+test_set = torchvision.datasets.CIFAR10("./data", train=False, download=True)
+x_all = torch.from_numpy(train_set.data).permute(0, 3, 1, 2).contiguous()
+y_all = torch.tensor(train_set.targets, dtype=torch.long)
+x_test = torch.from_numpy(test_set.data).permute(0, 3, 1, 2).contiguous()
+y_test = torch.tensor(test_set.targets, dtype=torch.long)
 
-def get_split(y_all):
-    path = out("split", f"split_seed{SEED}.npz")
+split_file = out_path("split", "split_seed" + str(seed) + ".npz")
+if os.path.exists(split_file):
+    s = np.load(split_file)
+    train_idx = s["train_idx"]
+    val_idx = s["val_idx"]
+else:
+    train_idx, val_idx = train_test_split(np.arange(len(y_all)), test_size=5000, stratify=y_all.numpy(), random_state=seed)
+    train_idx = np.sort(train_idx)
+    val_idx = np.sort(val_idx)
+    np.savez(split_file, train_idx=train_idx, val_idx=val_idx, seed=seed, roll=roll_no)
 
-    if os.path.exists(path):
-        s = np.load(path)
-        return s["train_idx"], s["val_idx"]
+x_train = x_all[train_idx]
+y_train = y_all[train_idx]
 
-    idx = np.arange(len(y_all))
-    train_idx, val_idx = train_test_split(idx, test_size=5000, stratify=y_all, random_state=SEED)
-    train_idx, val_idx = np.sort(train_idx), np.sort(val_idx)
+x_val = x_all[val_idx]
+y_val = y_all[val_idx]
 
-    np.savez(path, train_idx=train_idx, val_idx=val_idx, seed=SEED, roll=ROLL_NO)
-
-    return train_idx, val_idx
-
-
-def load_data():
-    tr = torchvision.datasets.CIFAR10(DATA_DIR, train=True, download=True)
-    te = torchvision.datasets.CIFAR10(DATA_DIR, train=False, download=True)
-
-    x_all = torch.from_numpy(tr.data).permute(0, 3, 1, 2).contiguous()
-    y_all = torch.tensor(tr.targets, dtype=torch.long)
-    xte = torch.from_numpy(te.data).permute(0, 3, 1, 2).contiguous()
-    yte = torch.tensor(te.targets, dtype=torch.long)
-
-    train_idx, val_idx = get_split(y_all.numpy())
-
-    d = {"xtr": x_all[train_idx], "ytr": y_all[train_idx], "xva": x_all[val_idx], "yva": y_all[val_idx],
-         "xte": xte, "yte": yte}
-
-    if QUICK:
-        d["xtr"], d["ytr"] = d["xtr"][:5000], d["ytr"][:5000]
-        d["xva"], d["yva"] = d["xva"][:1000], d["yva"][:1000]
-        d["xte"], d["yte"] = d["xte"][:2000], d["yte"][:2000]
-
-    return {k: v.to(DEVICE) for k, v in d.items()}
+x_train, y_train = x_train.to(device), y_train.to(device)
+x_val, y_val = x_val.to(device), y_val.to(device)
+x_test, y_test = x_test.to(device), y_test.to(device)
 
 
 def to_float(x):
     return x.float() / 255.0
 
+def count_params(model):
+    return sum([p.numel() for p in model.parameters() if p.requires_grad])
 
-def batches(x, y, bs, shuffle=False):
-    n = x.shape[0]
-    idx = torch.randperm(n).to(x.device) if shuffle else torch.arange(n, device=x.device)
+class Normalize(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("mean", torch.tensor((0.4914, 0.4822, 0.4465)).view(1, 3, 1, 1))
+        self.register_buffer("std", torch.tensor((0.2470, 0.2435, 0.2616)).view(1, 3, 1, 1))
 
-    for i in range(0, n, bs):
-        b = idx[i:i + bs]
-        yield x[b], (y[b] if y is not None else None)
-
-
-def n_params(model):
-    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+    def forward(self, x):
+        return (x - self.mean) / self.std
 
 
-@torch.no_grad()
-def predict(model, x, bs=1000):
+class MLP(nn.Module):
+    def __init__(self, hidden=(192, 192), dropout=0.0):
+        super().__init__()
+        layers = [Normalize(), nn.Flatten()]
+        d = 3 * 32 * 32
+        for h in hidden:
+            layers.append(nn.Linear(d, h))
+            layers.append(nn.ReLU())
+            if dropout > 0:
+                layers.append(nn.Dropout(dropout))
+            d = h
+        layers.append(nn.Linear(d, 10))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class CNN(nn.Module):
+    def __init__(self, fc_hidden=160):
+        super().__init__()
+        self.features = nn.Sequential(Normalize(),
+                                      nn.Conv2d(3, 32, 3, padding=1), nn.ReLU(), nn.Conv2d(32, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+                                      nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.Conv2d(64, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+                                      nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(), nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2))
+        self.head = nn.Sequential(nn.Flatten(), nn.Linear(128 * 4 * 4, fc_hidden), nn.ReLU(), nn.Linear(fc_hidden, 10))
+
+    def forward(self, x):
+        return self.head(self.features(x))
+
+class AutoEncoder(nn.Module):
+    def __init__(self, bottleneck=128):
+        super().__init__()
+        self.encoder = nn.Sequential(nn.Conv2d(3, 32, 4, stride=2, padding=1), nn.ReLU(),
+                                     nn.Conv2d(32, 64, 4, stride=2, padding=1), nn.ReLU(),
+                                     nn.Conv2d(64, 128, 4, stride=2, padding=1), nn.ReLU(),
+                                     nn.Flatten(), nn.Linear(128 * 4 * 4, bottleneck))
+        self.decoder = nn.Sequential(nn.Linear(bottleneck, 128 * 4 * 4), nn.ReLU(), nn.Unflatten(1, (128, 4, 4)),
+                                     nn.ConvTranspose2d(128, 64, 4, stride=2, padding=1), nn.ReLU(),
+                                     nn.ConvTranspose2d(64, 32, 4, stride=2, padding=1), nn.ReLU(),
+                                     nn.ConvTranspose2d(32, 3, 4, stride=2, padding=1), nn.Sigmoid())
+
+    def encode(self, x):
+        return self.encoder(x)
+
+    def forward(self, x):
+        return self.decoder(self.encoder(x))
+
+
+def make_model(name):
+    if name == "mlp":
+        return MLP((192, 192), 0.0)
+    if name == "mlp_reg":
+        return MLP((192, 192), 0.5)
+    if name == "cnn":
+        return CNN()
+
+
+def get_loss_acc(model, x, y):
+    model.eval()
+    total_loss = 0.0
+    right = 0
+    with torch.no_grad():
+        for i in range(0, len(y), 1000):
+            xb = x[i:i + 1000]
+            yb = y[i:i + 1000]
+            if xb.dtype == torch.uint8:
+                xb = to_float(xb)
+            out = model(xb)
+            total_loss += F.cross_entropy(out, yb, reduction="sum").item()
+            right += (out.argmax(1) == yb).sum().item()
+    return total_loss / len(y), right / len(y)
+
+
+def get_probs(model, x):
     model.eval()
     probs = []
-
-    for xb, _ in batches(x, None, bs):
-        xb = to_float(xb) if xb.dtype == torch.uint8 else xb
-        probs.append(F.softmax(model(xb), dim=1))
-
+    with torch.no_grad():
+        for i in range(0, len(x), 1000):
+            xb = x[i:i + 1000]
+            if xb.dtype == torch.uint8:
+                xb = to_float(xb)
+            probs.append(F.softmax(model(xb), dim=1))
     return torch.cat(probs)
 
 
-@torch.no_grad()
-def evaluate(model, x, y, bs=1000):
+def encode(model, x):
     model.eval()
-    loss, correct = 0.0, 0
-
-    for xb, yb in batches(x, y, bs):
-        xb = to_float(xb) if xb.dtype == torch.uint8 else xb
-        logits = model(xb)
-        loss += F.cross_entropy(logits, yb, reduction="sum").item()
-        correct += (logits.argmax(1) == yb).sum().item()
-
-    return loss / len(y), correct / len(y)
+    codes = []
+    with torch.no_grad():
+        for i in range(0, len(x), 1000):
+            codes.append(model.encode(to_float(x[i:i + 1000])))
+    return torch.cat(codes).cpu().numpy()
 
 
-def train_classifier(model, xtr, ytr, xva, yva, epochs, lr, wd=0.0, bs=128, tag=""):
-    model = model.to(DEVICE)
+def train_model(model, x_tr, y_tr, x_va, y_va, lr, wd, epochs, tag):
+    model = model.to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
     hist = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
-    best_acc, best_state, best_ep = -1, None, -1
-
+    best_acc = -1
+    best_state = None
+    best_ep = -1
     for e in range(epochs):
         model.train()
         t0 = time.time()
-
-        for xb, yb in batches(xtr, ytr, bs, shuffle=True):
-            loss = F.cross_entropy(model(to_float(xb)), yb)
+        order = torch.randperm(len(x_tr)).to(device)
+        for i in range(0, len(x_tr), 128):
+            b = order[i:i + 128]
+            loss = F.cross_entropy(model(to_float(x_tr[b])), y_tr[b])
             opt.zero_grad()
             loss.backward()
             opt.step()
-
-        tl, ta = evaluate(model, xtr, ytr)
-        vl, va = evaluate(model, xva, yva)
-
-        for k, v in zip(hist.keys(), [tl, ta, vl, va]):
-            hist[k].append(v)
-
+        tl, ta = get_loss_acc(model, x_tr, y_tr)
+        vl, va = get_loss_acc(model, x_va, y_va)
+        hist["train_loss"].append(tl)
+        hist["train_acc"].append(ta)
+        hist["val_loss"].append(vl)
+        hist["val_acc"].append(va)
         if va > best_acc:
-            best_acc, best_ep = va, e
+            best_acc = va
+            best_ep = e
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-
-        print(f"[{tag}] ep {e+1:3d}/{epochs}  train {tl:.3f}/{ta:.4f}  val {vl:.3f}/{va:.4f}  ({time.time()-t0:.1f}s)")
-
+        print(tag, "epoch", e + 1, "/", epochs, "train %.3f/%.4f" % (tl, ta), "val %.3f/%.4f" % (vl, va), "%.1fs" % (time.time() - t0))
     model.load_state_dict(best_state)
     hist["best_epoch"] = best_ep + 1
     hist["best_val_acc"] = best_acc
-
     return model, hist
 
 
-def fit_with_lr_grid(name, make_model, xtr, ytr, xva, yva, epochs, lrs=(1e-3, 3e-4), wd=0.0):
-    ckpt = out("ckpt", f"{name}.pt")
+def save_ckpt(name, model, info):
+    torch.save({"state": model.state_dict(), "lr": info["lr"], "info": info}, out_path("ckpt", name + ".pt"))
 
-    if os.path.exists(ckpt):
-        blob = torch.load(ckpt, map_location=DEVICE)
-        model = make_model().to(DEVICE)
-        model.load_state_dict(blob["state"])
-        print(f"loaded cached model '{name}' (lr={blob['lr']})")
-        return model, blob["info"]
 
-    runs = {}
-    best = None
-
-    for lr in lrs:
-        set_seed(SEED)
-        model = make_model()
-        model, hist = train_classifier(model, xtr, ytr, xva, yva, epochs, lr, wd=wd, tag=f"{name} lr={lr}")
-
-        runs[str(lr)] = hist
-
-        if best is None or hist["best_val_acc"] > best[2]["best_val_acc"]:
-            best = (model, lr, hist)
-
-    model, lr, hist = best
-
-    info = {"name": name, "params": n_params(model), "lr": lr, "wd": wd, "epochs": epochs,
-            "best_epoch": hist["best_epoch"], "val_acc": hist["best_val_acc"], "history": hist, "all_runs": runs}
-
-    torch.save({"state": model.state_dict(), "lr": lr, "info": info}, ckpt)
-
-    return model, info
+def load_ckpt(name, model):
+    path = out_path("ckpt", name + ".pt")
+    if not os.path.exists(path):
+        print("could not find", path, "- run the earlier script first")
+        sys.exit()
+    blob = torch.load(path, map_location=device)
+    model.load_state_dict(blob["state"])
+    return model.to(device), blob["info"]

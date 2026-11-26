@@ -20,13 +20,13 @@ python q3.py | tee logs/q3.log
 python q4.py | tee logs/q4.log
 ```
 `--quick` runs 2 epochs on small slices and writes to `outputs_quick/` (only for checking the code).
+Use `python -u q1.py | tee logs/q1.log` so the log is not buffered.
 
 ## Files
 | file | content |
 |---|---|
-| `common.py` | roll-number seed, split, data loading, training loop, lr selection on val, checkpoint cache |
-| `models.py` | MLP, CNN, ConvAE |
-| `q1.py` | Q1(a) MLP vs regularised MLP vs CNN, Q1(b) noisy-label memorisation |
+| `common.py` | roll-number seed, global train/val/test data, MLP, CNN, autoencoder, training and evaluation helpers |
+| `q1.py` | Q1(a) MLP vs regularized MLP vs CNN, Q1(b) noisy-label memorization |
 | `q2.py` | Q2 clean / pixel-permuted / patch-shuffled, confidence + error analysis |
 | `q3.py` | Q3(a) bottleneck sweep, Q3(b) denoising AE, Q3(c) linear probes |
 | `q4.py` | Q4(a) SVM C x kernel sweep, Q4(b) hard pairs, Q4(c) clustering |
