@@ -1,7 +1,9 @@
 import argparse
+
 import numpy as np
 import torch
 import torch.nn.functional as F
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -9,174 +11,194 @@ import matplotlib.pyplot as plt
 import common as C
 from models import MLP, CNN
 
-EPOCHS_A   = 40
-LRS        = (1e-3, 3e-4)
 
-N_MEM      = 10000      # train subset for the memorisation run
-NOISE_FRAC = 0.4        # fraction of that subset whose label is replaced by a wrong class
-EPOCHS_B   = 100
-LR_B       = 0.002    # SGD + momentum, slow enough to see the two phases
+epochs_a = 40
+lr_values = (1e-3, 3e-4)
+
+mem_size = 10000
+noise_frac = 0.4
+epochs_b = 100
+lr_mem = 0.002
 
 
-# ── (a) ──────────────────────────────────────────────────────────────
-Q1A_MODELS = {
-    "mlp":     (lambda: MLP(hidden=(192, 192)),              0.0),
+models_q1a = {
+    "mlp": (lambda: MLP(hidden=(192, 192)), 0.0),
     "mlp_reg": (lambda: MLP(hidden=(192, 192), dropout=0.5), 5e-4),
-    "cnn":     (lambda: CNN(),                               0.0),
+    "cnn": (lambda: CNN(), 0.0),
 }
 
+
 def run_q1a(d):
-    C.banner("Q1(a)  inductive bias vs underfitting vs generic overfitting")
     results = {}
-    for name, (make, wd) in Q1A_MODELS.items():
-        model, info = C.fit_with_lr_grid(name, make, d["xtr"], d["ytr"], d["xva"], d["yva"],
-                                         C.ep(EPOCHS_A), lrs=LRS, wd=wd)
-        h = info["history"]
+
+    for name, (make_model, wd) in models_q1a.items():
+        model, info = C.fit_with_lr_grid(name, make_model, d["xtr"], d["ytr"], d["xva"], d["yva"], C.ep(epochs_a), lrs=lr_values, wd=wd)
+
+        hist = info["history"]
         _, test_acc = C.evaluate(model, d["xte"], d["yte"])
-        be = info["best_epoch"] - 1
-        results[name] = {
-            "params":        info["params"],
-            "lr":            info["lr"],
-            "weight_decay":  wd,
-            "best_epoch":    info["best_epoch"],
-            "train_acc@best": h["train_acc"][be],
-            "val_acc@best":   h["val_acc"][be],
-            "gap@best":       h["train_acc"][be] - h["val_acc"][be],
-            "max_train_acc":  max(h["train_acc"]),
-            "test_acc":       test_acc,
-        }
-        print(f"  {name:8s} params={info['params']:,}  lr={info['lr']}  best ep={info['best_epoch']}"
-              f"  train={h['train_acc'][be]:.4f}  val={h['val_acc'][be]:.4f}  test={test_acc:.4f}")
+        best_ep = info["best_epoch"] - 1
+
+        results[name] = {"params": info["params"], "lr": info["lr"], "weight_decay": wd, "best_epoch": info["best_epoch"],
+                         "train_acc@best": hist["train_acc"][best_ep], "val_acc@best": hist["val_acc"][best_ep],
+                         "gap@best": hist["train_acc"][best_ep] - hist["val_acc"][best_ep], "max_train_acc": max(hist["train_acc"]),
+                         "test_acc": test_acc}
+
+        print(f"{name}  params={info['params']:,}  lr={info['lr']}  best ep={info['best_epoch']}  train={hist['train_acc'][best_ep]:.4f}  val={hist['val_acc'][best_ep]:.4f}  test={test_acc:.4f}")
 
     C.save_json(results, "q1", "q1a_results.json")
     plot_q1a_curves()
+
     return results
+
 
 def plot_q1a_curves():
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
     colors = {"mlp": "tab:blue", "mlp_reg": "tab:orange", "cnn": "tab:green"}
-    for name in Q1A_MODELS:
+
+    for name in models_q1a:
         info = torch.load(C.out("ckpt", f"{name}.pt"), map_location="cpu")["info"]
-        h  = info["history"]
-        xs = np.arange(1, len(h["train_acc"]) + 1)
-        axes[0].plot(xs, h["train_acc"], "--", color=colors[name], label=f"{name} train")
-        axes[0].plot(xs, h["val_acc"],   "-",  color=colors[name], label=f"{name} val")
-        axes[1].plot(xs, h["train_loss"], "--", color=colors[name], label=f"{name} train")
-        axes[1].plot(xs, h["val_loss"],   "-",  color=colors[name], label=f"{name} val")
-    axes[0].set_ylabel("accuracy"); axes[1].set_ylabel("cross-entropy")
-    for a in axes:
-        a.set_xlabel("epoch"); a.grid(alpha=0.3)
+        hist = info["history"]
+        xs = np.arange(1, len(hist["train_acc"]) + 1)
+
+        axes[0].plot(xs, hist["train_acc"], "--", color=colors[name], label=f"{name} train")
+        axes[0].plot(xs, hist["val_acc"], "-", color=colors[name], label=f"{name} val")
+        axes[1].plot(xs, hist["train_loss"], "--", color=colors[name], label=f"{name} train")
+        axes[1].plot(xs, hist["val_loss"], "-", color=colors[name], label=f"{name} val")
+
+    axes[0].set_ylabel("accuracy")
+    axes[1].set_ylabel("cross-entropy")
+
+    for ax in axes:
+        ax.set_xlabel("epoch")
+        ax.grid(alpha=0.3)
+
     axes[0].legend(fontsize=7)
     axes[1].set_ylim(0, 3)
+
     fig.tight_layout()
     fig.savefig(C.out("q1", "q1a_curves.png"), dpi=150)
     plt.close(fig)
 
 
-# ── (b) ──────────────────────────────────────────────────────────────
-def make_noisy_subset(ytr):
-    g   = np.random.RandomState(C.SEED)
-    idx = g.choice(len(ytr), size=min(N_MEM, len(ytr)), replace=False)
-    y_true  = ytr[idx].copy()
+def make_noisy_data(y_train):
+    rng = np.random.RandomState(C.SEED)
+    idx = rng.choice(len(y_train), size=min(mem_size, len(y_train)), replace=False)
+
+    y_true = y_train[idx].copy()
     y_noisy = y_true.copy()
-    noisy   = g.rand(len(idx)) < NOISE_FRAC
-    # shift by 1..9 so a corrupted label is always wrong
-    y_noisy[noisy] = (y_true[noisy] + g.randint(1, 10, size=noisy.sum())) % 10
-    return idx, y_true, y_noisy, noisy
+    noisy_idx = rng.rand(len(idx)) < noise_frac
+
+    y_noisy[noisy_idx] = (y_true[noisy_idx] + rng.randint(1, 10, size=noisy_idx.sum())) % 10
+
+    return idx, y_true, y_noisy, noisy_idx
+
 
 @torch.no_grad()
-def acc_on(model, x, y):
+def get_acc(model, x, y):
     if len(y) == 0:
         return float("nan")
     return C.evaluate(model, x, y)[1]
 
+
 def run_q1b(d):
-    C.banner("Q1(b)  memorisation with noisy labels")
-    ytr = d["ytr"].cpu().numpy()
-    idx, y_true, y_noisy, noisy = make_noisy_subset(ytr)
+    y_train = d["ytr"].cpu().numpy()
+    idx, y_true, y_noisy, noisy_idx = make_noisy_data(y_train)
+
     idx_t = torch.from_numpy(idx).to(C.DEVICE)
-    x     = d["xtr"][idx_t]
-    yt    = torch.from_numpy(y_true).to(C.DEVICE)
-    yn    = torch.from_numpy(y_noisy).to(C.DEVICE)
-    nz    = torch.from_numpy(noisy).to(C.DEVICE)
-    print(f"  subset={len(idx)}  noisy labels={noisy.sum()} ({noisy.mean():.2%})")
+    x_train = d["xtr"][idx_t]
+    y_true_t = torch.from_numpy(y_true).to(C.DEVICE)
+    y_noisy_t = torch.from_numpy(y_noisy).to(C.DEVICE)
+    noisy_t = torch.from_numpy(noisy_idx).to(C.DEVICE)
+
+    print(f"subset={len(idx)}  noisy labels={noisy_idx.sum()} ({noisy_idx.mean():.2%})")
 
     C.set_seed(C.SEED)
     model = MLP(hidden=(1024, 1024)).to(C.DEVICE)
-    print(f"  wide MLP params={C.n_params(model):,}  (more params than labels by ~{C.n_params(model)//len(idx)}x)")
-    opt = torch.optim.SGD(model.parameters(), lr=LR_B, momentum=0.9, weight_decay=0.0)
 
-    hist = {k: [] for k in ["clean_fit", "noisy_fit", "noisy_true", "val_acc", "val_loss", "train_loss"]}
-    epochs = C.ep(EPOCHS_B)
-    for e in range(epochs):
+    print(f"wide MLP params={C.n_params(model):,}  (more params than labels by ~{C.n_params(model)//len(idx)}x)")
+
+    optimizer = torch.optim.SGD(model.parameters(), lr=lr_mem, momentum=0.9, weight_decay=0.0)
+
+    hist = {"clean_fit": [], "noisy_fit": [], "noisy_true": [], "val_acc": [], "val_loss": [], "train_loss": []}
+    epochs = C.ep(epochs_b)
+
+    for ep in range(epochs):
         model.train()
-        tot = 0.0
-        for xb, yb in C.batches(x, yn, 128, shuffle=True):
+        total_loss = 0.0
+
+        for xb, yb in C.batches(x_train, y_noisy_t, 128, shuffle=True):
             loss = F.cross_entropy(model(C.to_float(xb)), yb)
-            opt.zero_grad(); loss.backward(); opt.step()
-            tot += loss.item() * len(yb)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            total_loss += loss.item() * len(yb)
 
-        clean_fit  = acc_on(model, x[~nz], yt[~nz])   # clean-labelled train points
-        noisy_fit  = acc_on(model, x[nz],  yn[nz])    # agrees with the *wrong* label = memorised
-        noisy_true = acc_on(model, x[nz],  yt[nz])    # still predicts the true class
-        vl, va     = C.evaluate(model, d["xva"], d["yva"])
-        for k, v in zip(hist.keys(), [clean_fit, noisy_fit, noisy_true, va, vl, tot / len(yn)]):
-            hist[k].append(v)
-        if e < 10 or e % 10 == 0 or e == epochs - 1:
-            print(f"  ep {e+1:3d}  clean-fit {clean_fit:.3f}  noisy-fit {noisy_fit:.3f}  "
-                  f"noisy-true {noisy_true:.3f}  val {va:.3f}")
+        clean_acc = get_acc(model, x_train[~noisy_t], y_true_t[~noisy_t])
+        noisy_acc = get_acc(model, x_train[noisy_t], y_noisy_t[noisy_t])
+        noisy_true_acc = get_acc(model, x_train[noisy_t], y_true_t[noisy_t])
+        val_loss, val_acc = C.evaluate(model, d["xva"], d["yva"])
 
-    va       = np.array(hist["val_acc"])
-    nf       = np.array(hist["noisy_fit"])
-    peak     = int(va.argmax())
-    def first_epoch(arr, thr):
-        hit = np.where(arr >= thr)[0]
-        return int(hit[0]) + 1 if len(hit) else None
+        values = [clean_acc, noisy_acc, noisy_true_acc, val_acc, val_loss, total_loss / len(y_noisy_t)]
 
-    summary = {
-        "subset_size":         int(len(idx)),
-        "noise_frac":          float(noisy.mean()),
-        "params":              C.n_params(model),
-        "epochs":              epochs,
-        "val_peak_epoch":      peak + 1,
-        "val_peak_acc":        float(va[peak]),
-        "val_final_acc":       float(va[-1]),
-        "noisy_fit_at_peak":   float(nf[peak]),
-        "clean_fit_at_peak":   float(hist["clean_fit"][peak]),
-        "noisy_true_at_peak":  float(hist["noisy_true"][peak]),
-        "noisy_fit_final":     float(nf[-1]),
-        "clean_fit_final":     float(hist["clean_fit"][-1]),
-        "epoch_noisy_fit_50":  first_epoch(nf, 0.5),
-        "epoch_noisy_fit_90":  first_epoch(nf, 0.9),
-        "chance_noisy_fit":    0.1,
-    }
-    C.save_json({"summary": summary, "history": hist}, "q1", "q1b_memorisation.json")
-    for k, v in summary.items():
-        print(f"  {k:20s} {v}")
+        for key, value in zip(hist.keys(), values):
+            hist[key].append(value)
 
-    xs  = np.arange(1, epochs + 1)
+        if ep < 10 or ep % 10 == 0 or ep == epochs - 1:
+            print(f"ep {ep+1:3d}  clean-fit {clean_acc:.3f}  noisy-fit {noisy_acc:.3f}  noisy-true {noisy_true_acc:.3f}  val {val_acc:.3f}")
+
+    val_accs = np.array(hist["val_acc"])
+    noisy_accs = np.array(hist["noisy_fit"])
+    peak_ep = int(val_accs.argmax())
+
+    def get_first_ep(arr, threshold):
+        found = np.where(arr >= threshold)[0]
+        return int(found[0]) + 1 if len(found) else None
+
+    summary = {"subset_size": int(len(idx)), "noise_frac": float(noisy_idx.mean()), "params": C.n_params(model), "epochs": epochs,
+               "val_peak_epoch": peak_ep + 1, "val_peak_acc": float(val_accs[peak_ep]), "val_final_acc": float(val_accs[-1]),
+               "noisy_fit_at_peak": float(noisy_accs[peak_ep]), "clean_fit_at_peak": float(hist["clean_fit"][peak_ep]),
+               "noisy_true_at_peak": float(hist["noisy_true"][peak_ep]), "noisy_fit_final": float(noisy_accs[-1]),
+               "clean_fit_final": float(hist["clean_fit"][-1]), "epoch_noisy_fit_50": get_first_ep(noisy_accs, 0.5),
+               "epoch_noisy_fit_90": get_first_ep(noisy_accs, 0.9), "chance_noisy_fit": 0.1}
+
+    C.save_json({"summary": summary, "history": hist}, "q1", "q1b_memorizzation.json")
+
+    for key, value in summary.items():
+        print(f"{key:20s} {value}")
+
+    xs = np.arange(1, epochs + 1)
     fig, ax = plt.subplots(figsize=(7, 4.2))
-    ax.plot(xs, hist["clean_fit"],  label="train, clean labels (acc)")
-    ax.plot(xs, hist["noisy_fit"],  label="train, corrupted labels: fit to wrong label")
+
+    ax.plot(xs, hist["clean_fit"], label="train, clean labels (acc)")
+    ax.plot(xs, hist["noisy_fit"], label="train, corrupted labels: fit to wrong label")
     ax.plot(xs, hist["noisy_true"], label="train, corrupted labels: predicts true class")
-    ax.plot(xs, hist["val_acc"],    label="validation acc", color="k")
-    ax.axvline(peak + 1, ls=":", color="gray", label=f"val peak (epoch {peak+1})")
-    ax.set_xlabel("epoch"); ax.set_ylabel("accuracy"); ax.set_ylim(0, 1.02)
-    ax.grid(alpha=0.3); ax.legend(fontsize=8)
-    ax.set_title(f"Wide MLP, {len(idx)} train images, {noisy.mean():.0%} labels corrupted")
+    ax.plot(xs, hist["val_acc"], label="validation acc", color="k")
+
+    ax.axvline(peak_ep + 1, ls=":", color="gray", label=f"val peak (epoch {peak_ep+1})")
+    ax.set_xlabel("epoch")
+    ax.set_ylabel("accuracy")
+    ax.set_ylim(0, 1.02)
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+
+    ax.set_title(f"Wide MLP, {len(idx)} train images, {noisy_idx.mean():.0%} labels corrupted")
+
     fig.tight_layout()
-    fig.savefig(C.out("q1", "q1b_memorisation.png"), dpi=150)
+    fig.savefig(C.out("q1", "q1b_memorizzation.png"), dpi=150)
     plt.close(fig)
+
     return summary
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--quick", action="store_true", help="2 epochs on small slices, only to check the code runs")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--quick", action="store_true", help="2 epochs on small slices, only to check the code runs")
+    args = parser.parse_args()
+
     C.QUICK = args.quick
 
-    C.banner(f"Q1   roll={C.ROLL_NO}  seed={C.SEED}  device={C.DEVICE}")
+    print(f"Q1  roll={C.ROLL_NO}  seed={C.SEED}  device={C.DEVICE}")
+
     d = C.load_data()
     run_q1a(d)
     run_q1b(d)
